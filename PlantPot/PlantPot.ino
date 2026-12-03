@@ -72,35 +72,52 @@ Color BLUE   = {0, 0, 255};
 Color PURPLE = {80, 0, 255};
 Color OFF    = {0, 0, 0};
 
-// plant settings
-// cutoffs = soil moisture % between the 5 levels:
-//   below c[0] very dry, c[0]-c[1] dry, c[1]-c[2] ok, c[2]-c[3] moist, above c[3] very moist
-// temp is in F, humidity in %
-// name is shown when selecting, code is the 4 letter thing on the main screen
+// plant settings - all numbers from the "Agenda and Soil Stuff" doc (Katelyn)
+//
+// soil[] and temp[] are the 4 cutoffs between the 5 levels in the doc tables:
+//   below c[0]      -> level 0  (very low / too cold)
+//   c[0] to c[1]    -> level 1  (getting dry / cool)
+//   c[1] to c[2]    -> level 2  (ideal)
+//   c[2] to c[3]    -> level 3  (wet / warm)
+//   above c[3]      -> level 4  (overwatered / too hot)
+// e.g. echeveria soil: <5 | 5-7 | 8-12 | 13-15 | >15  ->  {5, 8, 13, 15}
+//
+// humidity is just one ideal range per plant type (from the climate table)
+// echeveria = arid 10-30, zz = semi-arid 30-50, monstera = subtropical 40-60, peace lily = tropical 60-80
+// temps are in F
 struct Setting {
   const char *name;
   const char *code;
-  byte cutoffs[4];
-  int tMin, tMax;
-  int hMin, hMax;
+  byte soil[4];
+  byte temp[4];
+  byte hMin, hMax;
 };
 
 Setting settings[] = {
-  {"GENERAL",  "GEN ", {20, 40, 60, 80}, 60, 85, 30, 70},
-  {"TROPICAL", "TROP", {30, 50, 70, 85}, 65, 90, 50, 90},
-  {"DESERT",   "DSRT", {10, 20, 40, 60}, 60, 95, 10, 50},
-  {"MARINE",   "MARN", {25, 45, 65, 80}, 55, 75, 40, 75},
+  // name          code    soil cutoffs %       temp cutoffs F      humidity %
+  {"ECHEVERIA",  "ECHV", { 5,  8, 13, 15}, {65, 69, 77, 80}, 10, 30},
+  {"ZZ PLANT",   "ZZPL", {10, 13, 18, 20}, {65, 68, 73, 75}, 30, 50},
+  {"MONSTERA",   "MONS", {20, 26, 35, 40}, {65, 70, 81, 85}, 40, 60},
+  {"PEACE LILY", "LILY", {40, 46, 55, 60}, {65, 69, 77, 80}, 60, 80},
 };
 int numSettings = sizeof(settings) / sizeof(settings[0]);
 int currentSetting = 0;
 
-// moisture levels
+// moisture levels (names from the doc, max 9 chars so they fit on the lcd)
 #define VERY_DRY 0
 #define DRY 1
 #define OKAY 2
 #define MOIST 3
 #define VERY_MOIST 4
-const char *levelNames[] = {"VERY DRY", "DRY", "OK", "MOIST", "VERYMOIST"};
+const char *levelNames[] = {"VERY DRY", "DRY", "IDEAL", "WET", "OVERWATER"};
+
+// temp levels
+#define TOO_COLD 0
+#define COOL 1
+#define TEMP_IDEAL 2
+#define WARM 3
+#define TOO_HOT 4
+const char *tempNames[] = {"too cold", "cool", "ideal", "warm", "too hot"};
 
 SerLCD lcd;
 
@@ -260,17 +277,25 @@ void readSoil(unsigned long now) {
   }
 }
 
+// sorts a value into one of the 5 levels using the 4 cutoffs (works for soil and temp)
+int getLevel(float value, byte *c) {
+  if (value < c[0]) return 0;
+  if (value < c[1]) return 1;
+  if (value < c[2]) return 2;
+  if (value <= c[3]) return 3;
+  return 4;
+}
+
 int moistureLevel() {
-  byte *c = settings[currentSetting].cutoffs;
-  if (soilPercent < c[0]) return VERY_DRY;
-  if (soilPercent < c[1]) return DRY;
-  if (soilPercent < c[2]) return OKAY;
-  if (soilPercent < c[3]) return MOIST;
-  return VERY_MOIST;
+  return getLevel(soilPercent, settings[currentSetting].soil);
 }
 
 float tempF() {
   return tempC * 9.0 / 5.0 + 32;
+}
+
+int tempLevel() {
+  return getLevel(tempF(), settings[currentSetting].temp);
 }
 
 bool humidityBad() {
@@ -278,10 +303,15 @@ bool humidityBad() {
   return humidity < settings[currentSetting].hMin || humidity > settings[currentSetting].hMax;
 }
 
-bool tempBad() {
-  if (!dhtGood) return false;
-  float f = tempF();
-  return f < settings[currentSetting].tMin || f > settings[currentSetting].tMax;
+// symbol after the temp on the lcd:
+// ' ' ideal, '-' cool, '+' warm, '!' too cold or too hot
+char tempSymbol() {
+  if (!dhtGood) return ' ';
+  int lvl = tempLevel();
+  if (lvl == COOL) return '-';
+  if (lvl == WARM) return '+';
+  if (lvl == TOO_COLD || lvl == TOO_HOT) return '!';
+  return ' ';
 }
 
 
@@ -355,8 +385,8 @@ int twoDigits(float x) {
 }
 
 // normal screen:
-//   H:45%!T:72F TROP    <- ! shows up if humidity/temp is out of range
-//   SM:38% OK
+//   H:45%!T:72F+ECHV    <- ! after humidity = outside the plant's range
+//   SM:10% IDEAL           after temp: - cool, + warm, ! too cold/hot
 void showMonitor() {
   char line[17];
   char unit = USE_F ? 'F' : 'C';
@@ -365,7 +395,7 @@ void showMonitor() {
     float t = USE_F ? tempF() : tempC;
     snprintf(line, sizeof(line), "H:%2d%%%cT:%2d%c%c%s",
              twoDigits(humidity), humidityBad() ? '!' : ' ',
-             twoDigits(t), unit, tempBad() ? '!' : ' ',
+             twoDigits(t), unit, tempSymbol(),
              settings[currentSetting].code);
   } else {
     snprintf(line, sizeof(line), "H:--%% T:--%c %s", unit, settings[currentSetting].code);
@@ -378,7 +408,7 @@ void showMonitor() {
 
 // selection screen, name blinks so you know it's temporary (Ariel's idea)
 void showSelect(bool blinkOn) {
-  writeLine(0, "SELECTED CLIMATE");
+  writeLine(0, "SELECTED PLANT");
   if (blinkOn) writeLine(1, settings[currentSetting].name);
   else writeLine(1, "");
 }
@@ -494,6 +524,9 @@ void loop() {
         Serial.print(humidity);
         Serial.print("  temp F: ");
         Serial.print(tempF());
+        Serial.print(" (");
+        Serial.print(tempNames[tempLevel()]);
+        Serial.print(")");
       } else {
         Serial.print("  no dht data");
       }
