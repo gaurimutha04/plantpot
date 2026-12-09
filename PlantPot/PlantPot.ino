@@ -4,8 +4,8 @@
 // pins (from Ariel's pinout):
 //   A4/A5 = SDA/SCL -> DHT20 (0x38) and the SerLCD (0x72), both on the same i2c bus
 //   A0 = soil moisture sensor (analog)
-//   9, 10, 11 = RGB LED r/g/b (common cathode, both leds wired together)
-//   4 = button (other side to GND)
+//   10, 9, 8 = RGB LED r/g/b (common cathode, both leds wired together)
+//   11 = button (other side to GND)
 //
 // need the "SparkFun SerLCD Arduino Library" from library manager
 // DHT20 is read manually over i2c so no library for that
@@ -24,10 +24,10 @@
 #include <SerLCD.h>
 
 // pins
-#define BUTTON_PIN 4
-#define LED_R 9
-#define LED_G 10
-#define LED_B 11
+#define BUTTON_PIN 11
+#define LED_R 10
+#define LED_G 9
+#define LED_B 8
 #define SOIL_PIN A0
 
 // if we end up powering the soil sensor from a digital pin (sparkfun says this
@@ -41,6 +41,14 @@
 // put probe in dry air -> SOIL_DRY, put it in a cup of water -> SOIL_WET
 int SOIL_DRY = 0;
 int SOIL_WET = 880;
+
+// sensor connected check:
+// every reading we also turn on the A0 internal pull-up for a moment.
+// if nothing is plugged in, the pull-up pulls A0 all the way up (~1023).
+// if the sensor is plugged in, it holds A0 down so it reads lower.
+// so if the pull-up reading is above this -> no sensor.
+// if it says "NO SENSOR" even when it's plugged in, raise this a bit (check "pullup raw" in serial)
+#define SOIL_DISCONNECT_LEVEL 1000
 
 // i2c speed, 100k is normal. if the lcd/sensor acts weird bc of the printed
 // traces try 50000
@@ -80,10 +88,10 @@ Color OFF    = {0, 0, 0};
 //   c[1] to c[2]    -> level 2  (ideal)
 //   c[2] to c[3]    -> level 3  (wet / warm)
 //   above c[3]      -> level 4  (overwatered / too hot)
-// e.g. echeveria soil: <5 | 5-7 | 8-12 | 13-15 | >15  ->  {5, 8, 13, 15}
+// e.g. arid (echeveria) soil: <5 | 5-7 | 8-12 | 13-15 | >15  ->  {5, 8, 13, 15}
 //
 // humidity is just one ideal range per plant type (from the climate table)
-// echeveria = arid 10-30, zz = semi-arid 30-50, monstera = subtropical 40-60, peace lily = tropical 60-80
+// arid 10-30, semi-arid 30-50, subtropical 40-60, tropical 60-80
 // temps are in F
 struct Setting {
   const char *name;
@@ -94,11 +102,13 @@ struct Setting {
 };
 
 Setting settings[] = {
-  // name          code    soil cutoffs %       temp cutoffs F      humidity %
-  {"ECHEVERIA",  "ECHV", { 5,  8, 13, 15}, {65, 69, 77, 80}, 10, 30},
-  {"ZZ PLANT",   "ZZPL", {10, 13, 18, 20}, {65, 68, 73, 75}, 30, 50},
-  {"MONSTERA",   "MONS", {20, 26, 35, 40}, {65, 70, 81, 85}, 40, 60},
-  {"PEACE LILY", "LILY", {40, 46, 55, 60}, {65, 69, 77, 80}, 60, 80},
+  // name           code    soil cutoffs %       temp cutoffs F      humidity %
+  // (numbers are from the example plant in the doc for each climate)
+  // arid = echeveria, semi-arid = zz plant, subtropical = monstera, tropical = peace lily
+  {"ARID",        "ARID", { 5,  8, 13, 15}, {65, 69, 77, 80}, 10, 30},
+  {"SEMI-ARID",   "SEMI", {10, 13, 18, 20}, {65, 68, 73, 75}, 30, 50},
+  {"SUBTROPICAL", "SUBT", {20, 26, 35, 40}, {65, 70, 81, 85}, 40, 60},
+  {"TROPICAL",    "TROP", {40, 46, 55, 60}, {65, 69, 77, 80}, 60, 80},
 };
 int numSettings = sizeof(settings) / sizeof(settings[0]);
 int currentSetting = 0;
@@ -129,8 +139,10 @@ bool dhtGood = false;
 int dhtFails = 0;
 
 int soilRaw = 0;
+int soilPullupRaw = 0;
 float soilPercent = 0;
 bool firstSoilRead = true;
+bool soilConnected = true;
 
 unsigned long lastPress = 0;
 unsigned long lastSoil = 0;
@@ -262,7 +274,19 @@ void readSoil(unsigned long now) {
   for (int i = 0; i < 8; i++) total += analogRead(SOIL_PIN);
   soilRaw = total / 8;
 
+  // connected check (see SOIL_DISCONNECT_LEVEL at the top)
+  pinMode(SOIL_PIN, INPUT_PULLUP);
+  delay(2);
+  analogRead(SOIL_PIN);               // first read after switching is sometimes off, throw it away
+  soilPullupRaw = analogRead(SOIL_PIN);
+  pinMode(SOIL_PIN, INPUT);           // pull-up off again so normal readings aren't affected
+
   if (SOIL_POWER_PIN >= 0) digitalWrite(SOIL_POWER_PIN, LOW);
+
+  bool wasConnected = soilConnected;
+  soilConnected = soilPullupRaw < SOIL_DISCONNECT_LEVEL;
+  if (!soilConnected) return;          // don't update the % with garbage
+  if (!wasConnected) firstSoilRead = true; // just plugged back in, start fresh
 
   float pct = (soilRaw - SOIL_DRY) * 100.0 / (SOIL_WET - SOIL_DRY);
   if (pct < 0) pct = 0;
@@ -325,6 +349,11 @@ void setColor(Color c) {
 }
 
 void updateLED(bool blinkOn) {
+  // no sensor -> led off so it doesn't pretend the soil is dry
+  if (!soilConnected) {
+    setColor(OFF);
+    return;
+  }
   int level = moistureLevel();
   if (level == VERY_DRY) {
     if (blinkOn) setColor(RED);
@@ -385,7 +414,7 @@ int twoDigits(float x) {
 }
 
 // normal screen:
-//   H:45%!T:72F+ECHV    <- ! after humidity = outside the plant's range
+//   H:45%!T:72F+ARID    <- ! after humidity = outside the plant's range
 //   SM:10% IDEAL           after temp: - cool, + warm, ! too cold/hot
 void showMonitor() {
   char line[17];
@@ -402,7 +431,11 @@ void showMonitor() {
   }
   writeLine(0, line);
 
-  snprintf(line, sizeof(line), "SM:%2d%% %s", twoDigits(soilPercent), levelNames[moistureLevel()]);
+  if (soilConnected) {
+    snprintf(line, sizeof(line), "SM:%2d%% %s", twoDigits(soilPercent), levelNames[moistureLevel()]);
+  } else {
+    snprintf(line, sizeof(line), "SM: NO SENSOR!");
+  }
   writeLine(1, line);
 }
 
@@ -513,12 +546,19 @@ void loop() {
     static unsigned long lastPrint = 0;
     if (now - lastPrint >= 2000) {
       lastPrint = now;
-      Serial.print("soil raw: ");
-      Serial.print(soilRaw);
-      Serial.print("  soil %: ");
-      Serial.print(soilPercent);
-      Serial.print("  ");
-      Serial.print(levelNames[moistureLevel()]);
+      if (soilConnected) {
+        Serial.print("soil raw: ");
+        Serial.print(soilRaw);
+        Serial.print("  soil %: ");
+        Serial.print(soilPercent);
+        Serial.print("  ");
+        Serial.print(levelNames[moistureLevel()]);
+      } else {
+        Serial.print("SOIL SENSOR NOT CONNECTED");
+      }
+      Serial.print("  (pullup raw: ");
+      Serial.print(soilPullupRaw);
+      Serial.print(")");
       if (dhtGood) {
         Serial.print("  hum: ");
         Serial.print(humidity);

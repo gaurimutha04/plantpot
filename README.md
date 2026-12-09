@@ -6,19 +6,19 @@ Code for our MSE 131 (Group 4) self-sensing plant pot. It runs on a LilyPad Ardu
 - reads soil moisture, humidity and temperature
 - shows them on the 16x2 LCD:
   ```
-  H:45%!T:78F+ECHV
+  H:45%!T:78F+ARID
   SM:10% IDEAL
   ```
   (! after humidity = outside that plant's range. after temp: - = cool, + = warm, ! = too cold/too hot)
 - LED color depends on soil moisture: red blinking = very dry, yellow = getting dry, green = ideal, blue = wet, purple blinking = overwatered
-- press the button to change the plant (echeveria / zz plant / monstera / peace lily). the first press opens the menu, the next presses cycle through, and after 5 sec it goes back to the normal screen
+- press the button to change the climate setting (arid / semi-arid / subtropical / tropical). the first press opens the menu, the next presses cycle through, and after 5 sec it goes back to the normal screen
 - all the plant numbers (soil, temp, humidity) are from Katelyn's "Agenda and Soil Stuff" doc
 
 ## wiring
 - A4/A5 (SDA/SCL): DHT20 + SerLCD (both on i2c)
 - A0: soil moisture sensor
-- 9/10/11: RGB LED r/g/b
-- 4: button (to GND)
+- 10/9/8: RGB LED r/g/b
+- 11: button (to GND)
 
 ## parts
 - LilyPad Arduino 328 Main Board (DEV-13342)
