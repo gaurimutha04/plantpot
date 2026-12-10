@@ -55,12 +55,15 @@ int SOIL_WET = 880;
 #define I2C_SPEED 100000
 
 // lcd backlight brightness (0-255). keeping it lower to save battery
-#define BACKLIGHT 120
+#define BACKLIGHT 255
 
-// lcd contrast (0-255). if the screen shows dark boxes and you can only read
-// the letters at an angle, the contrast is off. try 0, 40, 80, 120, 160...
-// upload each one and keep whichever looks clearest
-#define LCD_CONTRAST 120
+// lcd contrast (0-255). this is just the starting value.
+// the screen looks different on battery (3.7-4.2V) vs usb (3.3V), so you can
+// change it on the pot itself: HOLD the button while turning it on / pressing reset
+// -> "CONTRAST" mode. each press changes it by 10. after 5s of no presses it saves
+// (stays saved after power off) and goes to the normal screen.
+#define LCD_CONTRAST 80
+#define CONTRAST_STEP 10
 
 // overall led brightness 0-255
 #define LED_BRIGHTNESS 255
@@ -158,7 +161,10 @@ bool redrawNow = true;
 char lcdText[2][17] = {"", ""};
 
 // EEPROM: byte 0 = check value, byte 1 = setting number
+//         byte 2 = check value for contrast, byte 3 = contrast
 #define EEPROM_CHECK 0xA5
+#define EEPROM_CONTRAST_CHECK 0x5A
+int lcdContrast = LCD_CONTRAST;
 
 
 // ---------------- DHT20 ----------------
@@ -461,6 +467,57 @@ void loadSetting() {
   }
 }
 
+void loadContrast() {
+  if (EEPROM.read(2) == EEPROM_CONTRAST_CHECK) lcdContrast = EEPROM.read(3);
+}
+
+void saveContrast() {
+  EEPROM.update(2, EEPROM_CONTRAST_CHECK);
+  EEPROM.update(3, lcdContrast);
+}
+
+// hold the button while starting up to get here.
+// each press: contrast + 10 (goes back to 0 after 250). no press for 5s -> save + exit
+// the screen might be all boxes at first, just keep pressing until the text shows up
+void contrastMode() {
+  if (DEBUG) Serial.println("contrast mode");
+  // wait for the button to be let go first
+  while (digitalRead(BUTTON_PIN) == LOW) delay(10);
+  delay(50);
+
+  unsigned long lastAction = millis();
+  bool changed = true;
+  while (millis() - lastAction < SELECT_TIMEOUT) {
+    if (changed) {
+      lcd.setContrast(lcdContrast);
+      delay(50);
+      lcd.clear();
+      lcd.setCursor(0, 0);
+      lcd.print("CONTRAST: ");
+      lcd.print(lcdContrast);
+      lcd.setCursor(0, 1);
+      lcd.print("press to change");
+      if (DEBUG) {
+        Serial.print("contrast: ");
+        Serial.println(lcdContrast);
+      }
+      changed = false;
+    }
+    if (digitalRead(BUTTON_PIN) == LOW) {
+      delay(DEBOUNCE);
+      if (digitalRead(BUTTON_PIN) == LOW) {
+        lcdContrast += CONTRAST_STEP;
+        if (lcdContrast > 250) lcdContrast = 0;
+        changed = true;
+        lastAction = millis();
+        while (digitalRead(BUTTON_PIN) == LOW) delay(10); // wait for release
+      }
+    }
+  }
+  saveContrast();
+  if (DEBUG) Serial.println("contrast saved");
+}
+
 void saveSetting() {
   // update only writes if it changed, eeprom has limited writes
   EEPROM.update(0, EEPROM_CHECK);
@@ -494,7 +551,10 @@ void setup() {
 
   lcd.begin(Wire);
   lcd.setBacklight(BACKLIGHT, BACKLIGHT, BACKLIGHT);
-  lcd.setContrast(LCD_CONTRAST);
+  loadContrast();
+  // button held at startup -> adjust contrast
+  if (digitalRead(BUTTON_PIN) == LOW) contrastMode();
+  lcd.setContrast(lcdContrast);
   lcd.clear();
   lcd.setCursor(0, 0);
   lcd.print("Plant Pot");
