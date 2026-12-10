@@ -469,7 +469,11 @@ void saveSetting() {
 
 
 void setup() {
-  if (DEBUG) Serial.begin(9600);
+  if (DEBUG) {
+    Serial.begin(9600);
+    Serial.println();
+    Serial.println("plant pot starting...");
+  }
 
   pinMode(BUTTON_PIN, INPUT_PULLUP);
   pinMode(LED_R, OUTPUT);
@@ -483,6 +487,10 @@ void setup() {
 
   Wire.begin();
   Wire.setClock(I2C_SPEED);
+  // if SDA/SCL get stuck (loose wire, lcd not powered, short on a trace) the
+  // arduino can freeze forever waiting. this makes it give up after 25ms instead
+  Wire.setWireTimeout(25000, true);
+  if (DEBUG) Serial.println("i2c started");
 
   lcd.begin(Wire);
   lcd.setBacklight(BACKLIGHT, BACKLIGHT, BACKLIGHT);
@@ -492,6 +500,7 @@ void setup() {
   lcd.print("Plant Pot");
   lcd.setCursor(0, 1);
   lcd.print("starting...");
+  if (DEBUG) Serial.println("lcd done");
 
   bool found = dhtStart();
   if (DEBUG) {
