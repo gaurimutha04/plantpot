@@ -57,6 +57,11 @@ int SOIL_WET = 880;
 // lcd backlight brightness (0-255). keeping it lower to save battery
 #define BACKLIGHT 120
 
+// lcd contrast (0-255). if the screen shows dark boxes and you can only read
+// the letters at an angle, the contrast is off. try 0, 40, 80, 120, 160...
+// upload each one and keep whichever looks clearest
+#define LCD_CONTRAST 120
+
 // overall led brightness 0-255
 #define LED_BRIGHTNESS 255
 
@@ -481,6 +486,7 @@ void setup() {
 
   lcd.begin(Wire);
   lcd.setBacklight(BACKLIGHT, BACKLIGHT, BACKLIGHT);
+  lcd.setContrast(LCD_CONTRAST);
   lcd.clear();
   lcd.setCursor(0, 0);
   lcd.print("Plant Pot");
