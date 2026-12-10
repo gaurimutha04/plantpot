@@ -16,12 +16,17 @@
 // button: 1st press = selection mode (doesn't change anything yet),
 // then each press goes to the next setting. after 5s of nothing it goes
 // back to the normal screen. setting gets saved in EEPROM so it stays after power off
+// turning off: HOLD the button for 3s, or pick the last option "TURN OFF" and leave
+// it for 5s. the screen, backlight, led and sensors all turn off and the arduino goes
+// to sleep. press the button again to turn everything back on (same climate as before)
 //
-// TODO: calibrate soil sensor (SOIL_DRY / SOIL_WET) + fix thresholds, all numbers are guesses rn
+// TODO: re-measure CAL_IDEAL_RAW / CAL_WET_RAW with the real soil for better accuracy
 
 #include <Wire.h>
 #include <EEPROM.h>
 #include <SerLCD.h>
+#include <avr/sleep.h>
+#include <avr/interrupt.h>
 
 // pins
 #define BUTTON_PIN 11
@@ -37,10 +42,20 @@
 #define USE_F 1      // 1 = fahrenheit, 0 = celsius
 #define DEBUG 1      // prints stuff to serial monitor (9600)
 
-// raw analogRead values for calibration
-// put probe in dry air -> SOIL_DRY, put it in a cup of water -> SOIL_WET
-int SOIL_DRY = 0;
-int SOIL_WET = 880;
+// soil calibration
+// the sensor is NOT linear - any damp soil already reads close to the "in water"
+// value - so a straight line from dry to wet gave way too high %. instead we use
+// 3 measured points and draw straight lines between them:
+//   dry air        -> 0%
+//   ideal soil     -> the middle of the selected climate's ideal range
+//                     (so a well watered pot shows IDEAL for every climate)
+//   cup of water   -> 80% (overwatered for every climate)
+// to recalibrate: read "soil raw" in the serial monitor with the probe in each
+// situation and put the numbers here (they have to go smallest -> biggest)
+#define CAL_DRY_RAW   0     // probe in dry air
+#define CAL_IDEAL_RAW 803   // our pot with ideal watered soil (measured 12/10)
+#define CAL_WET_RAW   880   // probe in a cup of water
+#define CAL_WET_PCT   80
 
 // sensor connected check:
 // every reading we also turn on the A0 internal pull-up for a moment.
@@ -76,6 +91,7 @@ int SOIL_WET = 880;
 #define LCD_TIME 250
 #define LCD_FULL_REDRAW 5000   // rewrite the whole screen every 5s in case a glitch messed it up
 #define DEBOUNCE 30
+#define LONG_PRESS 3000        // hold the button this long (ms) to turn off
 
 // led colors
 // at 3.3V the green and blue leds are a lot dimmer than red (they need ~3V vs ~2V
@@ -121,6 +137,10 @@ Setting settings[] = {
 };
 int numSettings = sizeof(settings) / sizeof(settings[0]);
 int currentSetting = 0;
+
+// in selection mode we go through the climates and then one extra option: TURN OFF
+// selectIndex = numSettings means TURN OFF is selected
+int selectIndex = 0;
 
 // moisture levels (names from the doc, max 9 chars so they fit on the lcd)
 #define VERY_DRY 0
@@ -272,6 +292,23 @@ void readDHT(unsigned long now) {
 
 // ---------------- soil ----------------
 
+// turns a raw reading into soil moisture % using the 3 calibration points at the top.
+// the middle point is the middle of the selected climate's ideal range
+// e.g. semi-arid ideal is 13-17% -> ideal soil (803) shows 15%
+float rawToPercent(int raw) {
+  byte *c = settings[currentSetting].soil;
+  float idealPct = (c[1] + c[2]) / 2.0;   // middle of the ideal range
+
+  if (raw <= CAL_DRY_RAW) return 0;
+  if (raw >= CAL_WET_RAW) return CAL_WET_PCT;
+  if (raw <= CAL_IDEAL_RAW) {
+    // between dry and ideal
+    return idealPct * (raw - CAL_DRY_RAW) / (float)(CAL_IDEAL_RAW - CAL_DRY_RAW);
+  }
+  // between ideal and water
+  return idealPct + (CAL_WET_PCT - idealPct) * (raw - CAL_IDEAL_RAW) / (float)(CAL_WET_RAW - CAL_IDEAL_RAW);
+}
+
 void readSoil(unsigned long now) {
   if (!firstSoilRead && now - lastSoil < SOIL_TIME) return;
   lastSoil = now;
@@ -300,9 +337,7 @@ void readSoil(unsigned long now) {
   if (!soilConnected) return;          // don't update the % with garbage
   if (!wasConnected) firstSoilRead = true; // just plugged back in, start fresh
 
-  float pct = (soilRaw - SOIL_DRY) * 100.0 / (SOIL_WET - SOIL_DRY);
-  if (pct < 0) pct = 0;
-  if (pct > 100) pct = 100;
+  float pct = rawToPercent(soilRaw);
 
   // smoothing so the led doesn't keep flipping colors right at a cutoff
   if (firstSoilRead) {
@@ -454,7 +489,10 @@ void showMonitor() {
 // selection screen, name blinks so you know it's temporary (Ariel's idea)
 void showSelect(bool blinkOn) {
   writeLine(0, "SELECTED PLANT");
-  if (blinkOn) writeLine(1, settings[currentSetting].name);
+  const char *name;
+  if (selectIndex == numSettings) name = "TURN OFF";
+  else name = settings[selectIndex].name;
+  if (blinkOn) writeLine(1, name);
   else writeLine(1, "");
 }
 
@@ -526,6 +564,83 @@ void saveSetting() {
 }
 
 
+// ---------------- off / sleep ----------------
+// the button is on pin 11, which can wake the arduino from sleep with a
+// "pin change interrupt". this function just has to exist, it doesn't do anything
+ISR(PCINT0_vect) {}
+
+// turns off the screen, backlight and led, then puts the arduino into deep sleep
+// (uses almost no battery). pressing the button wakes it back up.
+// note: the soil sensor and lcd are still connected to the battery so they use a
+// tiny bit of power. to fully cut power use the hardware switch
+void turnOff() {
+  if (DEBUG) Serial.println("turning off...");
+
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("Turning off...");
+  lcd.setCursor(0, 1);
+  lcd.print("press to wake");
+  delay(1500);
+
+  setColor(OFF);
+  lcd.clear();
+  lcd.setBacklight(0, 0, 0);
+  lcd.noDisplay();
+
+  // wait until the button is let go so it doesn't wake up right away
+  while (digitalRead(BUTTON_PIN) == LOW) delay(10);
+  delay(100);
+  if (DEBUG) Serial.flush();
+
+  // turn on the pin change interrupt for pin 11 (PB3 / PCINT3)
+  PCIFR |= bit(PCIF0);    // clear any old flag
+  PCMSK0 |= bit(PCINT3);
+  PCICR |= bit(PCIE0);
+
+  byte adcWas = ADCSRA;
+  ADCSRA = 0;             // adc off while sleeping (saves power)
+
+  set_sleep_mode(SLEEP_MODE_PWR_DOWN);
+  sleep_enable();
+  sleep_cpu();            // <- stops here until the button is pressed
+  sleep_disable();
+
+  // woke up
+  PCICR &= ~bit(PCIE0);
+  PCMSK0 &= ~bit(PCINT3);
+  ADCSRA = adcWas;
+
+  // wait for the button to be let go so this press doesn't count as a menu press
+  delay(DEBOUNCE);
+  while (digitalRead(BUTTON_PIN) == LOW) delay(10);
+  delay(50);
+  lastReading = HIGH;
+  buttonState = HIGH;
+
+  if (DEBUG) Serial.println("waking up");
+
+  lcd.display();
+  lcd.setBacklight(BACKLIGHT, BACKLIGHT, BACKLIGHT);
+  lcd.setContrast(lcdContrast);
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("Plant Pot");
+  lcd.setCursor(0, 1);
+  lcd.print("waking up...");
+  delay(1000);
+  lcd.clear();
+  lcdText[0][0] = '\0';
+  lcdText[1][0] = '\0';
+
+  // go back to the climate it was on before turning off
+  selectIndex = currentSetting;
+  firstSoilRead = true;     // fresh soil reading
+  dhtWaiting = false;
+  dhtTimer = millis() - DHT_TIME;
+}
+
+
 void setup() {
   if (DEBUG) {
     Serial.begin(9600);
@@ -593,19 +708,45 @@ void loop() {
   if (checkButton(now)) {
     if (!selectMode) {
       selectMode = true; // first press just opens selection mode
+      selectIndex = currentSetting;
     } else {
-      currentSetting++;
-      if (currentSetting >= numSettings) currentSetting = 0;
+      // next option: climates 0..numSettings-1, then numSettings = TURN OFF, then back to 0
+      selectIndex++;
+      if (selectIndex > numSettings) selectIndex = 0;
+      if (selectIndex < numSettings) {
+        currentSetting = selectIndex;
+        firstSoilRead = true;   // % depends on the climate, so redo it straight away
+      }
     }
     lastPress = now;
     redrawNow = true;
   }
 
-  // go back to normal screen after 5s
+  // holding the button down for 3s -> turn off
+  static unsigned long holdStart = 0;
+  if (digitalRead(BUTTON_PIN) == LOW) {
+    if (holdStart == 0) holdStart = now;
+    if (now - holdStart >= LONG_PRESS) {
+      holdStart = 0;
+      selectMode = false;
+      turnOff();            // sleeps here until the button is pressed again
+      redrawNow = true;
+      return;
+    }
+  } else {
+    holdStart = 0;
+  }
+
+  // after 5s of no presses: either turn off, or go back to the normal screen
   if (selectMode && now - lastPress > SELECT_TIMEOUT) {
     selectMode = false;
-    saveSetting();
+    if (selectIndex == numSettings) {
+      turnOff();            // sleeps here until the button is pressed again
+    } else {
+      saveSetting();
+    }
     redrawNow = true;
+    return;
   }
 
   updateLED(blinkOn);
