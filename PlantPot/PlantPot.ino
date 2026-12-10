@@ -50,9 +50,9 @@ int SOIL_WET = 880;
 // if it says "NO SENSOR" even when it's plugged in, raise this a bit (check "pullup raw" in serial)
 #define SOIL_DISCONNECT_LEVEL 1000
 
-// i2c speed, 100k is normal. if the lcd/sensor acts weird bc of the printed
-// traces try 50000
-#define I2C_SPEED 100000
+// i2c speed. 100k is normal, 50k is slower but more reliable over the
+// printed traces / long wires (less garbage on the lcd)
+#define I2C_SPEED 50000
 
 // lcd backlight brightness (0-255). keeping it lower to save battery
 #define BACKLIGHT 255
@@ -74,6 +74,7 @@ int SOIL_WET = 880;
 #define DHT_TIME 2000
 #define SOIL_TIME 1000
 #define LCD_TIME 250
+#define LCD_FULL_REDRAW 5000   // rewrite the whole screen every 5s in case a glitch messed it up
 #define DEBOUNCE 30
 
 // led colors
@@ -608,6 +609,16 @@ void loop() {
   }
 
   updateLED(blinkOn);
+
+  // every few seconds forget what's on the screen so both lines get rewritten.
+  // if a noisy i2c write ever puts garbage on the lcd, this fixes it automatically
+  static unsigned long lastFullRedraw = 0;
+  if (now - lastFullRedraw >= LCD_FULL_REDRAW) {
+    lastFullRedraw = now;
+    lcdText[0][0] = '\0';
+    lcdText[1][0] = '\0';
+    redrawNow = true;
+  }
 
   if (redrawNow || now - lastLcd >= LCD_TIME) {
     lastLcd = now;
